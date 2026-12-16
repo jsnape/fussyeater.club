@@ -1,82 +1,29 @@
-import type { RequestHandler } from '@sveltejs/kit';
-import { requireDb } from '$lib/server/db';
-import { getAuthContext, hasValidCsrf } from '$lib/server/security';
-import { getMembership } from '$lib/server/household';
-import { copyPreviousWeek, isValidIsoDate, getWeekStartMonday } from '$lib/server/meal-plan';
-import {
-	jsonWithRequestId,
-	logError,
-	logInfo,
-	logWarn,
-	resolveEventRequestId
-} from '$lib/server/observability';
+import { json, error } from '@sveltejs/kit';
+import { z } from 'zod';
+import type { RequestHandler } from './$types';
+import { copyPreviousWeekPlan } from '#lib/server/planner';
 
-type RepeatBody = {
-	targetWeekStart?: unknown;
-};
+const repeatSchema = z.object({
+	weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid week start date')
+});
 
-export const POST: RequestHandler = async (event) => {
-	const { request, platform } = event;
-	const requestId = resolveEventRequestId(event);
+export const POST: RequestHandler = async ({ request, locals }) => {
+	if (!locals.user || !locals.activeHousehold) {
+		throw error(401, 'Please sign in.');
+	}
+	if (!locals.db) throw error(503, 'Database unavailable.');
 
-	logInfo('planner.repeat.start', requestId);
-
-	if (!hasValidCsrf(request)) {
-		logWarn('planner.repeat.csrf_failed', requestId);
-		return jsonWithRequestId({ message: 'CSRF verification failed' }, requestId, {
-			status: 403
-		});
+	const body = await request.json().catch(() => null);
+	const parsed = repeatSchema.safeParse(body);
+	if (!parsed.success) {
+		throw error(400, parsed.error.issues[0]?.message ?? 'Invalid request.');
 	}
 
-	const auth = await getAuthContext(request, platform);
-	if (!auth.userId) {
-		logWarn('planner.repeat.unauthenticated', requestId);
-		return jsonWithRequestId({ message: 'Authentication required' }, requestId, {
-			status: 401
-		});
-	}
+	const result = await copyPreviousWeekPlan(
+		locals.db,
+		locals.activeHousehold.id,
+		parsed.data.weekStart
+	);
 
-	let body: RepeatBody;
-	try {
-		body = (await request.json()) as RepeatBody;
-	} catch {
-		logWarn('planner.repeat.invalid_json', requestId);
-		return jsonWithRequestId({ message: 'Invalid JSON body' }, requestId, { status: 400 });
-	}
-
-	if (typeof body.targetWeekStart !== 'string' || !isValidIsoDate(body.targetWeekStart)) {
-		return jsonWithRequestId(
-			{ message: 'targetWeekStart is required in YYYY-MM-DD format' },
-			requestId,
-			{ status: 400 }
-		);
-	}
-
-	try {
-		const db = requireDb(platform);
-		const membership = await getMembership(db, auth.userId);
-
-		if (!membership) {
-			logWarn('planner.repeat.no_household', requestId, { userId: auth.userId });
-			return jsonWithRequestId(
-				{ message: 'You must belong to a household to use the meal planner' },
-				requestId,
-				{ status: 403 }
-			);
-		}
-
-		const weekStart = getWeekStartMonday(body.targetWeekStart);
-		const copied = await copyPreviousWeek(db, membership.householdId, weekStart);
-
-		logInfo('planner.repeat.success', requestId, { weekStart, copied });
-
-		return jsonWithRequestId({ copied, weekStart }, requestId);
-	} catch (error) {
-		logError('planner.repeat.unexpected_failure', requestId, {
-			error: error instanceof Error ? error.message : String(error)
-		});
-		return jsonWithRequestId({ message: 'Service temporarily unavailable' }, requestId, {
-			status: 503
-		});
-	}
+	return json(result);
 };

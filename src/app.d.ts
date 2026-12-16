@@ -1,32 +1,36 @@
-// See https://svelte.dev/docs/kit/types#app.d.ts
-// for information about these interfaces
+import type { Database } from '#lib/server/db';
+import type { SessionHousehold } from '#lib/server/auth/session';
+
 declare global {
-    interface Env extends Cloudflare.Env {
-        DB: import('$lib/server/db').DbLike;
-        AUTH_REGISTRATION_V2_ENABLED?: string;
-        AUTH_INVITE_MULTIUSE_ENABLED?: string;
-        AUTH_MICROSOFT_OAUTH_ENABLED?: string;
-        BETTER_AUTH_SECRET?: string;
-        BETTER_AUTH_URL?: string;
-        MICROSOFT_CLIENT_ID?: string;
-        MICROSOFT_CLIENT_SECRET?: string;
-    }
+	namespace Cloudflare {
+		interface Env {
+			DB: D1Database;
+			MEDIA_BUCKET: R2Bucket;
+			ASSETS: Fetcher;
+			RESEND_API_KEY?: string;
+			APP_URL?: string;
+			EMAIL_FROM?: string;
+		}
+	}
 
-    namespace App {
-        interface Platform {
-            env: Env;
-            ctx: ExecutionContext;
-            caches: CacheStorage;
-            cf?: IncomingRequestCfProperties;
-        }
-
-        // interface Error {}
-        interface Locals {
-            requestId?: string;
-        }
-        // interface PageData {}
-        // interface PageState {}
-    }
+	namespace App {
+		interface Locals {
+			db?: Database;
+			user: {
+				id: string;
+				email: string;
+				name: string;
+				role: 'user' | 'admin';
+			} | null;
+			session: {
+				idHash: string;
+				userId: string;
+				expiresAt: number;
+			} | null;
+			households: SessionHousehold[];
+			activeHousehold: SessionHousehold | null;
+		}
+	}
 }
 
 export {};

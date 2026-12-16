@@ -9,8 +9,10 @@ on:
 
 jobs:
   build:
-    name: SvelteKit Build
+    name: SvelteKit Check & Build
     runs-on: ubuntu-latest
+    env:
+      CF_SEND_TELEMETRY: 'false'
     steps:
       - uses: actions/checkout@v4
 
@@ -30,8 +32,11 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Validate Cloudflare deploy config (dry-run)
+        run: npx cf deploy --prebuilt --dry-run
+
   unit-tests:
-    name: Unit Tests (Server)
+    name: Unit & D1 Tests (Coverage >= 80%)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,27 +51,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run server unit tests
-        run: npm run test:unit -- --run --project server
+      - name: Sync SvelteKit types
+        run: npx svelte-kit sync
 
-  browser-tests:
-    name: Browser Tests (Chromium)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
-      - name: Run browser tests
-        run: npm run test:unit -- --run --project client
+      - name: Run tests with coverage
+        run: npm run test:coverage

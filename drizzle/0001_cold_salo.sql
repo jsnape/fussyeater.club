@@ -1,0 +1,1 @@
+ALTER TABLE `eater_preferences` ADD `allergy_severity` text;

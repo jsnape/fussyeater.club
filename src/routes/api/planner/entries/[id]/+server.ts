@@ -1,72 +1,80 @@
-import type { RequestHandler } from '@sveltejs/kit';
-import { requireDb } from '$lib/server/db';
-import { getAuthContext, hasValidCsrf } from '$lib/server/security';
-import { getMembership } from '$lib/server/household';
-import { getEntryById, removeEntry } from '$lib/server/meal-plan';
-import {
-	jsonWithRequestId,
-	logError,
-	logInfo,
-	logWarn,
-	resolveEventRequestId
-} from '$lib/server/observability';
+import { json, error } from '@sveltejs/kit';
+import { eq, and } from 'drizzle-orm';
+import { z } from 'zod';
+import type { RequestHandler } from './$types';
+import { mealPlanEntries } from '#lib/server/db/schema';
 
-export const DELETE: RequestHandler = async (event) => {
-	const { request, platform, params } = event;
-	const requestId = resolveEventRequestId(event);
-	const entryId = params.id ?? '';
+const patchEntrySchema = z.object({
+	planDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+	mealSlot: z.enum(['breakfast', 'lunch', 'dinner', 'snack']).optional(),
+	servingsOverride: z.number().int().min(1).max(32).nullable().optional(),
+	absentMemberIds: z.array(z.string()).optional(),
+	guestCovers: z.number().int().min(0).max(20).optional(),
+	notes: z.string().trim().max(240).optional()
+});
 
-	logInfo('planner.entries.delete.start', requestId, { entryId });
+export const PATCH: RequestHandler = async ({ params, request, locals }) => {
+	if (!locals.user || !locals.activeHousehold) {
+		throw error(401, 'Please sign in.');
+	}
+	if (!locals.db) throw error(503, 'Database unavailable.');
 
-	if (!hasValidCsrf(request)) {
-		logWarn('planner.entries.delete.csrf_failed', requestId);
-		return jsonWithRequestId({ message: 'CSRF verification failed' }, requestId, {
-			status: 403
-		});
+	const body = await request.json().catch(() => null);
+	const parsed = patchEntrySchema.safeParse(body);
+	if (!parsed.success) {
+		throw error(400, parsed.error.issues[0]?.message ?? 'Invalid update.');
 	}
 
-	const auth = await getAuthContext(request, platform);
-	if (!auth.userId) {
-		logWarn('planner.entries.delete.unauthenticated', requestId);
-		return jsonWithRequestId({ message: 'Authentication required' }, requestId, {
-			status: 401
-		});
+	const existing = await locals.db
+		.select()
+		.from(mealPlanEntries)
+		.where(
+			and(
+				eq(mealPlanEntries.id, params.id),
+				eq(mealPlanEntries.householdId, locals.activeHousehold.id)
+			)
+		)
+		.limit(1);
+
+	if (!existing[0]) {
+		throw error(404, 'Meal plan entry not found.');
 	}
 
-	if (!entryId) {
-		return jsonWithRequestId({ message: 'Entry ID is required' }, requestId, { status: 400 });
+	await locals.db
+		.update(mealPlanEntries)
+		.set({
+			...(parsed.data.planDate !== undefined ? { planDate: parsed.data.planDate } : {}),
+			...(parsed.data.mealSlot !== undefined ? { mealSlot: parsed.data.mealSlot } : {}),
+			...(parsed.data.servingsOverride !== undefined
+				? { servingsOverride: parsed.data.servingsOverride }
+				: {}),
+			...(parsed.data.absentMemberIds !== undefined
+				? { absentMemberIdsJson: parsed.data.absentMemberIds }
+				: {}),
+			...(parsed.data.guestCovers !== undefined
+				? { guestCovers: parsed.data.guestCovers }
+				: {}),
+			...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {})
+		})
+		.where(eq(mealPlanEntries.id, params.id));
+
+	return json({ ok: true });
+};
+
+export const DELETE: RequestHandler = async ({ params, locals }) => {
+	if (!locals.user || !locals.activeHousehold) {
+		throw error(401, 'Please sign in.');
 	}
+	if (!locals.db) throw error(503, 'Database unavailable.');
 
-	try {
-		const db = requireDb(platform);
-		const entry = await getEntryById(db, entryId);
+	await locals.db
+		.delete(mealPlanEntries)
+		.where(
+			and(
+				eq(mealPlanEntries.id, params.id),
+				eq(mealPlanEntries.householdId, locals.activeHousehold.id)
+			)
+		);
 
-		if (!entry) {
-			logInfo('planner.entries.delete.not_found', requestId, { entryId });
-			return jsonWithRequestId({ message: 'Entry not found' }, requestId, { status: 404 });
-		}
-
-		const membership = await getMembership(db, auth.userId);
-
-		if (!membership || membership.householdId !== entry.plan_household_id) {
-			logWarn('planner.entries.delete.forbidden', requestId, {
-				entryId,
-				userId: auth.userId
-			});
-			return jsonWithRequestId({ message: 'Forbidden' }, requestId, { status: 403 });
-		}
-
-		await removeEntry(db, entryId, entry.plan_id);
-
-		logInfo('planner.entries.delete.success', requestId, { entryId });
-		return new Response(null, { status: 204 });
-	} catch (error) {
-		logError('planner.entries.delete.unexpected_failure', requestId, {
-			entryId,
-			error: error instanceof Error ? error.message : String(error)
-		});
-		return jsonWithRequestId({ message: 'Service temporarily unavailable' }, requestId, {
-			status: 503
-		});
-	}
+	return json({ ok: true });
 };

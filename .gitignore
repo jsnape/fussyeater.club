@@ -1,36 +1,12 @@
-node_modules/
-
-# Output
-.output
-.vercel
-.netlify
-
-# Cloudflare Types
+node_modules
+.svelte-kit
+.cloudflare
 .wrangler
-**/.wrangler/
-
-# SvelteKit generated files
-build/
-.svelte-kit/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Env
+build
+dist
 .env
 .env.*
 !.env.example
-!.env.test
-
-# Vite
-vite.config.js.timestamp-*
-vite.config.ts.timestamp-*
-
-# TypeSpec output (regenerated from .tsp source)
-specs/**/tsp-output/
-
-# Build-time OpenAPI output (regenerated on build)
-api/**/openapi-output/
-
-.fake
+.DS_Store
+drizzle/seed.sql
+scripts/seed.sql

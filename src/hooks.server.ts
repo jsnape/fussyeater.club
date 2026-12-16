@@ -1,21 +1,31 @@
-import type { Handle } from '@sveltejs/kit';
-import { ensureRequestId } from '$lib/server/observability';
+import type { Handle } from '@sveltejs/kit/hooks';
+import { env } from 'cloudflare:workers';
+import { createDb } from '#lib/server/db';
+import { validateSession } from '#lib/server/auth/session';
 
 export const handle: Handle = async ({ event, resolve }) => {
-    const requestId = ensureRequestId(event.request);
-    event.locals.requestId = requestId;
+	event.locals.user = null;
+	event.locals.session = null;
+	event.locals.households = [];
+	event.locals.activeHousehold = null;
 
-    const csrfCookie = event.cookies.get('csrf-token');
-    if (!csrfCookie) {
-        event.cookies.set('csrf-token', crypto.randomUUID(), {
-            path: '/',
-            httpOnly: false,
-            sameSite: 'strict',
-            secure: event.url.protocol === 'https:'
-        });
-    }
+	if (env?.DB) {
+		const db = createDb(env.DB);
+		event.locals.db = db;
 
-    const response = await resolve(event);
-    response.headers.set('x-request-id', requestId);
-    return response;
+		const isSecure = event.url.protocol === 'https:';
+		try {
+			const validated = await validateSession(db, event.cookies, isSecure);
+			if (validated) {
+				event.locals.user = validated.user;
+				event.locals.session = validated.session;
+				event.locals.households = validated.households;
+				event.locals.activeHousehold = validated.activeHousehold;
+			}
+		} catch (err) {
+			console.warn('Session validation skipped (DB may need migration):', err);
+		}
+	}
+
+	return resolve(event);
 };

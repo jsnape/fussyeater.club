@@ -1,194 +1,113 @@
 <script lang="ts">
-    import { apiFetch, ApiError } from '$lib/api';
-    import { goto, invalidate } from '$app/navigation';
-    import { resolve } from '$app/paths';
-    import { EyeOutline, EyeSlashOutline } from 'flowbite-svelte-icons';
-    import type { PageData } from './$types';
+	import { enhance } from '$app/forms';
+	import type { ActionData, PageData } from './$types';
 
-    let { data }: { data: PageData } = $props();
-
-    let email = $state('');
-    let password = $state('');
-    let inviteCode = $derived(data.inviteCode ?? '');
-    let loginError = $state('');
-    let isSubmitting = $state(false);
-    let showPassword = $state(false);
-
-    let registerHref = $derived.by(() => {
-        const base = resolve('/register');
-        if (!inviteCode) return base;
-        return `${base}?invite=${encodeURIComponent(inviteCode)}`;
-    });
-
-    function getCookieValue(name: string): string | null {
-        const token = document.cookie
-            .split(';')
-            .map((part) => part.trim())
-            .find((part) => part.startsWith(`${name}=`))
-            ?.slice(name.length + 1);
-        return token ? decodeURIComponent(token) : null;
-    }
-
-    async function submitLogin(event: SubmitEvent): Promise<void> {
-        event.preventDefault();
-        loginError = '';
-        isSubmitting = true;
-        try {
-            const csrfToken = getCookieValue('csrf-token');
-            await apiFetch('/api/auth/login', {
-                method: 'POST',
-                headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
-                body: JSON.stringify({ email, password })
-            });
-            await invalidate('auth:session');
-            await goto(resolve('/'));
-        } catch (error) {
-            if (error instanceof ApiError) {
-                loginError =
-                    error.status === 401
-                        ? 'Invalid credentials.'
-                        : error.status === 403
-                          ? 'Security check failed. Refresh and try again.'
-                          : 'Unable to sign in right now.';
-                return;
-            }
-            loginError = 'Unable to sign in right now.';
-        } finally {
-            isSubmitting = false;
-        }
-    }
+	let { data, form }: { data: PageData; form: ActionData } = $props();
+	let submitting = $state(false);
 </script>
 
-<main class="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-6 py-10 md:px-10 md:py-16">
-    <a href={resolve('/')} class="mb-6 text-2xl font-bold text-primary-700">Fussy Eater Club</a>
+<svelte:head>
+	<title>Log In — Fussy Eater Club</title>
+</svelte:head>
 
-    <section class="mx-auto w-full max-w-md rounded-2xl bg-white p-8 shadow-md">
-        <h1 class="text-2xl font-semibold text-slate-900">Welcome back</h1>
-        <p class="mt-2 text-base text-slate-600">Sign in to your Fussy Eater Club account</p>
+<div class="mx-auto max-w-md px-5 py-14 sm:px-8">
+	<div class="mb-7 space-y-1.5">
+		<p class="text-xs font-semibold tracking-[0.14em] uppercase" style="color: var(--fe-secondary);">
+			Welcome back
+		</p>
+		<h1 class="fe-display text-3xl font-bold">Log in</h1>
+		<p class="text-sm" style="color: var(--fe-ink-muted);">
+			Access your household’s recipes, eater profiles, and weekly meal plan.
+		</p>
+	</div>
 
-        {#if inviteCode}
-            <div class="mt-4 rounded-xl bg-primary-50 p-4 text-base text-slate-700">
-                <p class="font-medium">Invite detected: {inviteCode}</p>
-                <label class="mt-2 block text-xs font-medium text-slate-600" for="invite-code"
-                    >Invite code</label
-                >
-                <input
-                    id="invite-code"
-                    class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-sm uppercase"
-                    type="text"
-                    value={inviteCode}
-                    readonly
-                />
-                <p class="mt-1">
-                    Need an account?
-                    <button
-                        type="button"
-                        class="text-primary-700 underline"
-                        onclick={() => {
-                            if (inviteCode) {
-                                const url = new URL(resolve('/register'), window.location.origin);
-                                url.searchParams.set('invite', inviteCode);
-                                window.location.href = `${url.pathname}${url.search}`;
-                                return;
-                            }
+	{#if form?.error}
+		<div
+			class="mb-5 border px-4 py-3 text-sm font-medium"
+			style="background-color: var(--fe-allergy-bg); border-color: var(--fe-allergy-border); color: var(--fe-allergy-fg); border-radius: var(--fe-radius-card);"
+			role="alert"
+		>
+			{form.error}
+		</div>
+	{/if}
 
-                            void goto(resolve('/register'));
-                        }}>Register with this invite</button
-                    >
-                </p>
-            </div>
-        {/if}
+	<form
+		method="POST"
+		use:enhance={() => {
+			submitting = true;
+			return async ({ update }) => {
+				submitting = false;
+				await update();
+			};
+		}}
+		class="fe-surface space-y-5 p-6 sm:p-7"
+	>
+		<input type="hidden" name="next" value={data.next} />
 
-        {#if loginError}
-            <div class="mt-4 rounded-xl bg-red-50 p-4 text-sm text-red-700">
-                {loginError}
-            </div>
-        {/if}
+		<div class="space-y-1.5">
+			<label for="email" class="block text-sm font-semibold">Email address</label>
+			<input
+				id="email"
+				name="email"
+				type="email"
+				required
+				autocomplete="email"
+				value={form?.email ?? ''}
+				placeholder="you@example.com"
+				class="w-full border px-3.5 py-2.5 text-sm outline-none"
+				style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+			/>
+		</div>
 
-        <form class="mt-6 space-y-6" onsubmit={submitLogin}>
-            <div>
-                <label class="mb-1 block text-sm font-medium text-slate-900" for="email"
-                    >Email</label
-                >
-                <input
-                    id="email"
-                    class="w-full rounded-xl border border-slate-300 px-3 py-2.5"
-                    type="email"
-                    autocomplete="email"
-                    bind:value={email}
-                    required
-                />
-            </div>
+		<div class="space-y-1.5">
+			<div class="flex items-center justify-between">
+				<label for="password" class="block text-sm font-semibold">Password</label>
+				<a
+					href="/reset-password"
+					class="text-xs font-medium underline underline-offset-4"
+					style="color: var(--fe-primary);"
+				>
+					Forgot password?
+				</a>
+			</div>
+			<input
+				id="password"
+				name="password"
+				type="password"
+				required
+				autocomplete="current-password"
+				class="w-full border px-3.5 py-2.5 text-sm outline-none"
+				style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+			/>
+		</div>
 
-            <div>
-                <label class="mb-1 block text-sm font-medium text-slate-900" for="password"
-                    >Password</label
-                >
-                <div class="relative">
-                    <input
-                        id="password"
-                        class="w-full rounded-xl border border-slate-300 px-3 py-2.5 pr-10"
-                        type={showPassword ? 'text' : 'password'}
-                        autocomplete="current-password"
-                        bind:value={password}
-                        required
-                    />
-                    <button
-                        type="button"
-                        class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                        onclick={() => (showPassword = !showPassword)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                        {#if showPassword}
-                            <EyeSlashOutline class="h-5 w-5" />
-                        {:else}
-                            <EyeOutline class="h-5 w-5" />
-                        {/if}
-                    </button>
-                </div>
-                <div class="mt-1 text-right">
-                    <!-- eslint-disable-next-line svelte/valid-compile -- placeholder until forgot-password route exists -->
-                    <a href={'#'} class="text-sm text-primary-600 hover:text-primary-800"
-                        >Forgot password?</a
-                    >
-                </div>
-            </div>
+		<button
+			type="submit"
+			disabled={submitting}
+			class="fe-btn-primary w-full cursor-pointer px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
+		>
+			{submitting ? 'Signing in...' : 'Log in'}
+		</button>
+	</form>
 
-            <button
-                type="submit"
-                class="w-full rounded-xl bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
-                disabled={isSubmitting}
-            >
-                {isSubmitting ? 'Signing in…' : 'Sign In'}
-            </button>
-        </form>
+	{#if data.isLocalDev}
+		<div
+			class="mt-5 border px-4 py-3 text-xs"
+			style="background-color: var(--fe-bg-subtle); border-color: var(--fe-border); color: var(--fe-ink-muted); border-radius: var(--fe-radius-card);"
+		>
+			<strong style="color: var(--fe-ink);">Local demo login:</strong>
+			<span class="fe-mono">demo@fussyeater.club</span> / <span class="fe-mono">fussy1234</span>
+		</div>
+	{/if}
 
-        {#if data.microsoftOAuthEnabled}
-            <div class="mt-6 flex items-center gap-4">
-                <div class="h-px flex-1 bg-slate-200"></div>
-                <span class="text-sm text-slate-400">or</span>
-                <div class="h-px flex-1 bg-slate-200"></div>
-            </div>
-            <div class="mt-6">
-                <button
-                    type="button"
-                    class="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-900"
-                    disabled
-                    aria-disabled="true"
-                    title="Microsoft sign-in is coming soon"
-                    aria-label="Continue with Microsoft (coming soon)"
-                >
-                    Continue with Microsoft
-                </button>
-            </div>
-        {/if}
-    </section>
-
-    <p class="mt-6 text-center text-sm text-slate-500">
-        Don't have an account?
-        <a
-            href={registerHref}
-            class="font-medium text-primary-600 hover:text-primary-800">Register</a
-        >
-    </p>
-</main>
+	<p class="mt-5 text-center text-sm" style="color: var(--fe-ink-muted);">
+		New to Fussy Eater Club?
+		<a
+			href="/register"
+			class="font-semibold underline underline-offset-4"
+			style="color: var(--fe-primary);"
+		>
+			Start a household
+		</a>
+	</p>
+</div>

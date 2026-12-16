@@ -5,8 +5,12 @@ yarn.lock
 bun.lock
 bun.lockb
 
-# Miscellaneous
+# Generated & Build Artifacts
+.svelte-kit/
+.cloudflare/
+.wrangler/
+coverage/
 /static/
 /drizzle/
+scripts/seed.sql
 .github/
-src/lib/api-types.d.ts

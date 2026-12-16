@@ -12,6 +12,8 @@ jobs:
   deploy-web:
     name: Deploy Cloudflare Worker
     runs-on: ubuntu-latest
+    env:
+      CF_SEND_TELEMETRY: 'false'
     steps:
       - uses: actions/checkout@v4
 
@@ -25,23 +27,31 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+      - name: Check
+        run: npm run check
 
-      - name: Run tests
-        run: npm test
+      - name: Run tests with coverage
+        run: npm run test:coverage
 
       - name: Build
         run: npm run build
 
       - name: Validate Worker and migration setup
         run: |
+          if [ ! -f cloudflare.config.ts ]; then
+            echo "cloudflare.config.ts was not found"
+            exit 1
+          fi
           if [ ! -f wrangler.jsonc ]; then
             echo "wrangler.jsonc was not found"
             exit 1
           fi
-          if ! ls migrations/*.sql >/dev/null 2>&1; then
-            echo "No D1 migration files found in migrations"
+          if [ ! -f .cloudflare/output/v1/config.json ]; then
+            echo "Cloudflare build output (.cloudflare/output/v1/config.json) was not found"
+            exit 1
+          fi
+          if ! ls drizzle/*.sql >/dev/null 2>&1; then
+            echo "No D1 migration files found in drizzle/"
             exit 1
           fi
 
@@ -55,4 +65,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --config wrangler.jsonc
+        run: npx cf deploy --prebuilt

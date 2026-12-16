@@ -1,420 +1,481 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import { page } from '$app/state';
-	import { apiFetch } from '$lib/api';
-	import { getCookieValue } from '$lib/browser/cookies';
-	import type { PageData } from './$types';
-	import type { components } from '$lib/api-types';
+	import { enhance } from '$app/forms';
+	import type { ActionData, PageData } from './$types';
+	import { AISLE_ORDER, AISLE_LABELS } from '#lib/domain/shopping';
+	import {
+		STANDARD_ALLERGEN_OPTIONS,
+		FOOD_GROUPS,
+		FOOD_GROUP_LABELS,
+		PLANT_COLOURS,
+		PLANT_COLOUR_LABELS,
+		isPlantFoodGroup,
+		mergeDefaultAllergens,
+		foodGroupToAisle,
+		formatAllergenLabel,
+		type FoodGroup
+	} from '#lib/domain/allergens';
+	import { Plus, Search, Trash2, Pencil, ArrowRight } from '@lucide/svelte';
 
-	type CanonicalIngredient = components['schemas']['CanonicalIngredient'];
+	let { data, form }: { data: PageData; form: ActionData } = $props();
 
-	let { data }: { data: PageData } = $props();
-
-	// eslint-disable-next-line svelte/prefer-writable-derived -- searchQuery must be writable for bind:value
 	let searchQuery = $state('');
-	$effect(() => {
-		searchQuery = page.url.searchParams.get('search') ?? '';
+	let groupFilter = $state('');
+	let sortBy = $state<'az' | 'za' | 'group'>('az');
+
+	let newFoodGroup = $state<FoodGroup>('vegetable');
+	let newAisle = $state<string>('produce');
+	let newAllergens = $state<string[]>([]);
+
+	let editingId = $state<string | null>(null);
+	let editFoodGroup = $state<FoodGroup>('other');
+	let editAllergens = $state<string[]>([]);
+
+	function toggle(list: string[], item: string): string[] {
+		return list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+	}
+
+	function handleNewGroupChange(group: FoodGroup) {
+		newFoodGroup = group;
+		newAisle = foodGroupToAisle(group);
+		newAllergens = mergeDefaultAllergens(group, newAllergens);
+	}
+
+	function startEdit(ing: PageData['ingredients'][number]) {
+		editingId = ing.id;
+		editFoodGroup = (ing.foodGroup ?? 'other') as FoodGroup;
+		editAllergens = [...(ing.allergensJson ?? [])];
+	}
+
+	const filtered = $derived.by(() => {
+		const list = data.ingredients.filter((ing) => {
+			if (groupFilter && ing.foodGroup !== groupFilter) return false;
+			if (!searchQuery.trim()) return true;
+			const q = searchQuery.toLowerCase();
+			return (
+				ing.name.toLowerCase().includes(q) ||
+				ing.slug.toLowerCase().includes(q) ||
+				ing.foodGroup.toLowerCase().includes(q) ||
+				(ing.aliasesJson ?? []).some((a) => a.toLowerCase().includes(q)) ||
+				(ing.allergensJson ?? []).some((a) => a.toLowerCase().includes(q))
+			);
+		});
+
+		const sorted = [...list];
+		if (sortBy === 'za') sorted.sort((a, b) => b.name.localeCompare(a.name));
+		else if (sortBy === 'group')
+			sorted.sort((a, b) => a.foodGroup.localeCompare(b.foodGroup) || a.name.localeCompare(b.name));
+		else sorted.sort((a, b) => a.name.localeCompare(b.name));
+		return sorted;
 	});
-
-	let selectedFoodGroup = $derived(page.url.searchParams.get('foodGroup') ?? '');
-	let selectedAllergen = $derived(page.url.searchParams.get('allergen') ?? '');
-	let selectedPlantColour = $derived(page.url.searchParams.get('plantColour') ?? '');
-
-	let deleteTarget = $state<CanonicalIngredient | null>(null);
-	let deleting = $state(false);
-
-	let totalPages = $derived(Math.max(1, Math.ceil(data.ingredients.total / data.ingredients.pageSize)));
-
-	const foodGroups = [
-		{ value: '', name: 'All food groups' },
-		{ value: 'dairy', name: 'Dairy' },
-		{ value: 'meat', name: 'Meat' },
-		{ value: 'poultry', name: 'Poultry' },
-		{ value: 'fish', name: 'Fish' },
-		{ value: 'shellfish', name: 'Shellfish' },
-		{ value: 'grain', name: 'Grain' },
-		{ value: 'fruit', name: 'Fruit' },
-		{ value: 'vegetable', name: 'Vegetable' },
-		{ value: 'herb', name: 'Herb' },
-		{ value: 'spice', name: 'Spice' },
-		{ value: 'legume', name: 'Legume' },
-		{ value: 'nut', name: 'Nut' },
-		{ value: 'seed', name: 'Seed' },
-		{ value: 'oil', name: 'Oil' },
-		{ value: 'condiment', name: 'Condiment' },
-		{ value: 'sweetener', name: 'Sweetener' },
-		{ value: 'other', name: 'Other' }
-	];
-
-	const allergenOptions = [
-		{ value: '', name: 'All allergens' },
-		{ value: 'milk', name: 'Milk' },
-		{ value: 'eggs', name: 'Eggs' },
-		{ value: 'peanuts', name: 'Peanuts' },
-		{ value: 'tree-nuts', name: 'Tree nuts' },
-		{ value: 'wheat', name: 'Wheat' },
-		{ value: 'soy', name: 'Soy' },
-		{ value: 'fish', name: 'Fish' },
-		{ value: 'shellfish', name: 'Shellfish' },
-		{ value: 'sesame', name: 'Sesame' },
-		{ value: 'gluten', name: 'Gluten' },
-		{ value: 'celery', name: 'Celery' },
-		{ value: 'mustard', name: 'Mustard' },
-		{ value: 'lupin', name: 'Lupin' },
-		{ value: 'molluscs', name: 'Molluscs' },
-		{ value: 'sulphites', name: 'Sulphites' }
-	];
-
-	const plantColours = [
-		{ value: 'red', label: 'Red', dotClass: 'bg-red-500' },
-		{ value: 'orange', label: 'Orange', dotClass: 'bg-orange-500' },
-		{ value: 'yellow', label: 'Yellow', dotClass: 'bg-yellow-400' },
-		{ value: 'green', label: 'Green', dotClass: 'bg-green-500' },
-		{ value: 'blue-purple', label: 'Blue/purple', dotClass: 'bg-purple-500' },
-		{ value: 'white-brown', label: 'White/brown', dotClass: 'bg-amber-200 border border-amber-400' },
-		{ value: 'multicolour', label: 'Multicolour', dotClass: 'bg-gradient-to-r from-red-500 via-yellow-400 to-green-500' }
-	];
-
-	const severeAllergens = new Set(['peanuts', 'tree-nuts', 'shellfish', 'fish', 'milk', 'eggs']);
-
-	const plantFoodGroups = new Set(['fruit', 'vegetable', 'herb', 'legume']);
-
-	function getPlantColourDotClass(colour: string): string {
-		const found = plantColours.find((c) => c.value === colour);
-		return found?.dotClass ?? 'bg-slate-300';
-	}
-
-	function buildUrl(overrides: {
-		search?: string;
-		foodGroup?: string;
-		allergen?: string;
-		plantColour?: string;
-		page?: number;
-	} = {}): string {
-		const params = new URLSearchParams();
-		const search = overrides.search ?? searchQuery;
-		const foodGroup = overrides.foodGroup ?? selectedFoodGroup;
-		const allergen = overrides.allergen ?? selectedAllergen;
-		const plantColour = overrides.plantColour ?? selectedPlantColour;
-		const pg = overrides.page ?? 1;
-
-		if (search.trim()) params.set('search', search.trim());
-		if (foodGroup) params.set('foodGroup', foodGroup);
-		if (allergen) params.set('allergen', allergen);
-		if (plantColour) params.set('plantColour', plantColour);
-		if (pg > 1) params.set('page', String(pg));
-
-		const qs = params.toString();
-		return qs ? `${resolve('/admin/ingredients')}?${qs}` : resolve('/admin/ingredients');
-	}
-
-	function handleSearch(event: SubmitEvent): void {
-		event.preventDefault();
-		void goto(buildUrl({ search: searchQuery }), { keepFocus: true });
-	}
-
-	function handleFoodGroupChange(event: Event): void {
-		const target = event.target as HTMLSelectElement;
-		void goto(buildUrl({ foodGroup: target.value }));
-	}
-
-	function handleAllergenChange(event: Event): void {
-		const target = event.target as HTMLSelectElement;
-		void goto(buildUrl({ allergen: target.value }));
-	}
-
-	function handlePlantColourClick(colour: string): void {
-		const newColour = selectedPlantColour === colour ? '' : colour;
-		void goto(buildUrl({ plantColour: newColour }));
-	}
-
-	function goToPage(pg: number): void {
-		void goto(buildUrl({ page: pg }));
-	}
-
-	function confirmDelete(ingredient: CanonicalIngredient): void {
-		deleteTarget = ingredient;
-	}
-
-	function cancelDelete(): void {
-		deleteTarget = null;
-	}
-
-	async function executeDelete(): Promise<void> {
-		if (!deleteTarget) return;
-		deleting = true;
-		try {
-			const csrfToken = getCookieValue('csrf-token') ?? '';
-			await apiFetch(`/api/admin/ingredients/${deleteTarget.id}`, {
-				method: 'DELETE',
-				headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
-			});
-			deleteTarget = null;
-			void goto(buildUrl(), { invalidateAll: true });
-		} catch {
-			alert('Failed to delete ingredient. Please try again.');
-		} finally {
-			deleting = false;
-		}
-	}
 </script>
 
-<main class="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10">
-	<!-- Page header -->
-	<div class="flex items-center justify-between">
-		<div class="flex items-center gap-3">
-			<h1 class="text-3xl font-bold text-slate-900">Ingredient database</h1>
-			<span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-sm font-medium text-slate-600">
-				{data.ingredients.total}
-			</span>
-		</div>
-		<a
-			href={resolve('/admin/ingredients/new')}
-			class="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
-		>
-			+ New ingredient
-		</a>
-	</div>
+<svelte:head>
+	<title>Canonical Ingredients Admin — Fussy Eater Club</title>
+</svelte:head>
 
-	<!-- Search bar -->
-	<form class="mt-5" onsubmit={handleSearch}>
-		<div class="flex gap-2">
-			<input
-				type="text"
-				bind:value={searchQuery}
-				placeholder="Search by name or alias…"
-				class="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
-			/>
-			<button
-				type="submit"
-				class="rounded-lg bg-primary-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-primary-700"
-			>
-				Search
-			</button>
-		</div>
-	</form>
-
-	<!-- Filter toolbar -->
-	<div class="mt-3 flex flex-wrap items-center gap-3">
-		<!-- Food group -->
-		<select
-			value={selectedFoodGroup}
-			onchange={handleFoodGroupChange}
-			class="min-w-[10rem] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
-		>
-			{#each foodGroups as group (group.value)}
-				<option value={group.value}>{group.name}</option>
-			{/each}
-		</select>
-
-		<!-- Allergen -->
-		<select
-			value={selectedAllergen}
-			onchange={handleAllergenChange}
-			class="min-w-[9rem] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
-		>
-			{#each allergenOptions as option (option.value)}
-				<option value={option.value}>{option.name}</option>
-			{/each}
-		</select>
-
-		<!-- Plant colour chips -->
-		<div class="flex items-center gap-1.5">
-			<span class="mr-1 text-xs font-medium text-slate-500">Plant colour:</span>
-			{#each plantColours as colour (colour.value)}
-				<button
-					type="button"
-					class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors {selectedPlantColour === colour.value
-						? 'bg-primary-100 text-primary-700 ring-1 ring-primary-300'
-						: 'bg-slate-100 text-slate-600 hover:bg-slate-200'}"
-					onclick={() => handlePlantColourClick(colour.value)}
-				>
-					<span class="inline-block h-2.5 w-2.5 rounded-full {colour.dotClass}"></span>
-					{colour.label}
-				</button>
-			{/each}
-		</div>
-	</div>
-
-	<!-- Data table -->
-	{#if data.ingredients.items.length === 0}
-		<div class="mt-10 flex flex-col items-center justify-center rounded-2xl bg-slate-50 py-16">
-			<div class="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-slate-100">
-				<svg class="h-8 w-8 text-slate-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-					<path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
-				</svg>
+<div class="mx-auto max-w-5xl px-5 py-10 sm:px-8">
+	{#if !data.authorized}
+		<div class="fe-surface mx-auto max-w-md space-y-3 p-8 text-center">
+			<p class="text-xs font-semibold tracking-wider uppercase" style="color: var(--fe-accent);">
+				Restricted area
+			</p>
+			<h1 class="fe-display text-2xl font-bold">Admin access required</h1>
+			<p class="text-sm" style="color: var(--fe-ink-muted);">
+				Canonical ingredient and allergen mappings can only be edited by site administrators.
+			</p>
+			<div class="pt-2">
+				<a href="/recipes" class="fe-btn-primary inline-block px-4 py-2 text-sm font-semibold">
+					Back to recipes
+				</a>
 			</div>
-			<h2 class="text-lg font-semibold text-slate-900">No ingredients found</h2>
-			<p class="mt-1 text-sm text-slate-500">Try adjusting your search or filters.</p>
 		</div>
 	{:else}
-		<div class="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white">
-			<table class="w-full text-left text-sm">
-				<thead class="border-b border-slate-200 bg-slate-50">
-					<tr>
-						<th class="px-4 py-3 font-medium text-slate-600">Name</th>
-						<th class="px-4 py-3 font-medium text-slate-600">Food group</th>
-						<th class="px-4 py-3 font-medium text-slate-600">Allergens</th>
-						<th class="px-4 py-3 font-medium text-slate-600">Plant colour</th>
-						<th class="px-4 py-3 text-right font-medium text-slate-600">Actions</th>
-					</tr>
-				</thead>
-				<tbody class="divide-y divide-slate-100">
-					{#each data.ingredients.items as ingredient (ingredient.id)}
-						<tr class="transition-colors hover:bg-slate-50">
-							<!-- Name -->
-							<td class="px-4 py-3">
-								<div class="flex items-center gap-2">
-									<span class="font-medium text-slate-900">{ingredient.name}</span>
-									{#if ingredient.aliases.length > 0}
-										<span
-											class="rounded-full bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500"
-											title={ingredient.aliases.join(', ')}
-										>
-											+{ingredient.aliases.length}
-										</span>
-									{/if}
-								</div>
-							</td>
+		<div
+			class="flex flex-col justify-between gap-4 border-b pb-6 sm:flex-row sm:items-end"
+			style="border-color: var(--fe-border);"
+		>
+			<div>
+				<p class="text-xs font-semibold tracking-[0.14em] uppercase" style="color: var(--fe-secondary);">
+					Admin · Master taxonomy
+				</p>
+				<h1 class="fe-display mt-1 text-3xl font-bold">Canonical ingredients</h1>
+				<p class="mt-1 text-sm" style="color: var(--fe-ink-muted);">
+					Maintain food groups, plant colours, aliases, aisles, and the 15 UK/EU allergens.
+				</p>
+			</div>
 
-							<!-- Food Group -->
-							<td class="px-4 py-3">
-								<span class="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium capitalize text-slate-700">
-									{ingredient.foodGroup}
-								</span>
-							</td>
-
-							<!-- Allergens -->
-							<td class="px-4 py-3">
-								{#if ingredient.allergens.length > 0}
-									<div class="flex flex-wrap gap-1">
-										{#each ingredient.allergens as allergen (allergen)}
-											<span
-												class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium {severeAllergens.has(allergen)
-													? 'bg-red-100 text-red-700'
-													: 'bg-yellow-100 text-yellow-700'}"
-											>
-												{allergen}
-											</span>
-										{/each}
-									</div>
-								{:else}
-									<span class="text-xs text-slate-400">—</span>
-								{/if}
-							</td>
-
-							<!-- Plant Colour -->
-							<td class="px-4 py-3">
-								{#if ingredient.plantColour && plantFoodGroups.has(ingredient.foodGroup)}
-									<span class="inline-flex items-center gap-1.5">
-										<span class="inline-block h-3 w-3 rounded-full {getPlantColourDotClass(ingredient.plantColour)}"></span>
-										<span class="text-xs capitalize text-slate-600">{ingredient.plantColour}</span>
-									</span>
-								{:else}
-									<span class="text-xs text-slate-400">—</span>
-								{/if}
-							</td>
-
-							<!-- Actions -->
-							<td class="px-4 py-3 text-right">
-								<div class="flex items-center justify-end gap-2">
-									<a
-										href={resolve('/admin/ingredients/[id]/edit', { id: ingredient.id })}
-										class="rounded-lg px-3 py-1.5 text-xs font-medium text-primary-600 transition-colors hover:bg-primary-50"
-									>
-										Edit
-									</a>
-									<button
-										type="button"
-										class="rounded-lg px-3 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
-										onclick={() => confirmDelete(ingredient)}
-									>
-										Delete
-									</button>
-								</div>
-							</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
+			<a
+				href="/admin/ingredients/unmapped"
+				class="fe-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold"
+			>
+				Unmapped triage
+				{#if data.unmappedCount > 0}
+					<span
+						class="fe-pill fe-mono px-1.5 py-0.5 text-[11px] font-bold"
+						style="background-color: var(--fe-allergy-bg); color: var(--fe-allergy-fg);"
+					>
+						{data.unmappedCount}
+					</span>
+				{/if}
+				<ArrowRight class="h-3.5 w-3.5" />
+			</a>
 		</div>
 
-		<!-- Pagination -->
-		{#if totalPages > 1}
-			<nav class="mt-8 flex flex-col items-center gap-2 border-t border-slate-200 pt-6" aria-label="Pagination">
-				<div class="flex items-center justify-center gap-1">
-					<button
-						class="px-3 py-2 text-sm text-slate-600 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-						disabled={data.ingredients.page <= 1}
-						onclick={() => goToPage(data.ingredients.page - 1)}
-					>
-						← Previous
-					</button>
-
-					{#each Array.from({ length: totalPages }, (_, i) => i + 1) as pageNum (pageNum)}
-						{#if totalPages <= 7 || pageNum === 1 || pageNum === totalPages || (pageNum >= data.ingredients.page - 2 && pageNum <= data.ingredients.page + 2)}
-							<button
-								class="min-w-[2rem] h-8 rounded-lg text-sm {pageNum === data.ingredients.page
-									? 'bg-primary-600 font-medium text-white'
-									: 'text-slate-600 hover:bg-slate-100'}"
-								onclick={() => goToPage(pageNum)}
-								aria-current={pageNum === data.ingredients.page ? 'page' : undefined}
-							>
-								{pageNum}
-							</button>
-						{:else if pageNum === 2 || pageNum === totalPages - 1}
-							<span class="flex min-w-[2rem] h-8 items-center justify-center text-sm text-slate-400">…</span>
-						{/if}
-					{/each}
-
-					<button
-						class="px-3 py-2 text-sm text-slate-600 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-						disabled={data.ingredients.page >= totalPages}
-						onclick={() => goToPage(data.ingredients.page + 1)}
-					>
-						Next →
-					</button>
-				</div>
-
-				<p class="text-sm text-slate-500">
-					Showing {(data.ingredients.page - 1) * data.ingredients.pageSize + 1}–{Math.min(data.ingredients.page * data.ingredients.pageSize, data.ingredients.total)} of {data.ingredients.total} ingredients
-				</p>
-			</nav>
+		{#if form?.error}
+			<div
+				class="mt-5 border px-4 py-3 text-sm font-medium"
+				style="background-color: var(--fe-allergy-bg); border-color: var(--fe-allergy-border); color: var(--fe-allergy-fg); border-radius: var(--fe-radius-card);"
+			>
+				{form.error}
+			</div>
 		{/if}
-	{/if}
-</main>
 
-<!-- Delete confirmation dialog -->
-{#if deleteTarget}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50"
-		onkeydown={(e) => { if (e.key === 'Escape') cancelDelete(); }}
-	>
-		<div class="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title">
-			<h3 id="delete-dialog-title" class="text-lg font-semibold text-slate-900">Delete Ingredient</h3>
-			<p class="mt-2 text-sm text-slate-600">
-				Are you sure you want to delete <strong>{deleteTarget.name}</strong>? This action cannot be undone.
-			</p>
-			<div class="mt-6 flex justify-end gap-3">
-				<button
-					type="button"
-					class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-					onclick={cancelDelete}
-					disabled={deleting}
+		{#if form?.message}
+			<div
+				class="mt-5 border px-4 py-3 text-sm font-medium"
+				style="background-color: var(--fe-safe-bg); border-color: var(--fe-safe-border); color: var(--fe-safe-fg); border-radius: var(--fe-radius-card);"
+			>
+				{form.message}
+			</div>
+		{/if}
+
+		<!-- ADD CANONICAL INGREDIENT -->
+		<form
+			method="POST"
+			action="?/create"
+			use:enhance={() => {
+				return async ({ update }) => {
+					newAllergens = [];
+					await update({ reset: true });
+				};
+			}}
+			class="fe-surface mt-6 space-y-4 p-5"
+		>
+			<h2 class="fe-display text-lg font-bold">Add canonical ingredient</h2>
+			<div class="grid gap-3 sm:grid-cols-12">
+				<input
+					name="name"
+					type="text"
+					required
+					placeholder="e.g. Greek yoghurt"
+					class="border px-3 py-2 text-sm outline-none sm:col-span-4"
+					style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+				/>
+				<select
+					name="foodGroup"
+					aria-label="Food group"
+					value={newFoodGroup}
+					onchange={(e) => handleNewGroupChange(e.currentTarget.value as FoodGroup)}
+					class="border px-3 py-2 text-sm sm:col-span-3"
+					style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
 				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
-					onclick={executeDelete}
-					disabled={deleting}
+					{#each FOOD_GROUPS as fg (fg)}
+						<option value={fg}>{FOOD_GROUP_LABELS[fg]}</option>
+					{/each}
+				</select>
+				<select
+					name="aisleCategory"
+					aria-label="Supermarket aisle"
+					bind:value={newAisle}
+					class="border px-3 py-2 text-sm sm:col-span-3"
+					style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
 				>
-					{deleting ? 'Deleting…' : 'Delete'}
+					{#each AISLE_ORDER as aisle (aisle)}
+						<option value={aisle}>{AISLE_LABELS[aisle]}</option>
+					{/each}
+				</select>
+				<button
+					type="submit"
+					class="fe-btn-primary inline-flex cursor-pointer items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold sm:col-span-2"
+				>
+					<Plus class="h-4 w-4" />
+					Add
 				</button>
 			</div>
+
+			<div class="grid gap-3 sm:grid-cols-12">
+				{#if isPlantFoodGroup(newFoodGroup)}
+					<select
+						name="plantColour"
+						aria-label="Plant colour"
+						class="border px-3 py-2 text-xs sm:col-span-3"
+						style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+					>
+						<option value="">Plant colour (optional)</option>
+						{#each PLANT_COLOURS as colour (colour)}
+							<option value={colour}>{PLANT_COLOUR_LABELS[colour]}</option>
+						{/each}
+					</select>
+				{/if}
+
+				<input
+					name="aliases"
+					type="text"
+					placeholder="Aliases (comma-separated, e.g. zucchini, baby courgette)"
+					class="border px-3 py-2 text-xs outline-none {isPlantFoodGroup(newFoodGroup)
+						? 'sm:col-span-5'
+						: 'sm:col-span-7'}"
+					style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+				/>
+
+				<input
+					name="description"
+					type="text"
+					placeholder="Short note (optional)"
+					class="border px-3 py-2 text-xs outline-none {isPlantFoodGroup(newFoodGroup)
+						? 'sm:col-span-4'
+						: 'sm:col-span-5'}"
+					style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+				/>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-1.5 text-xs">
+				<span class="font-semibold uppercase" style="color: var(--fe-ink-muted);">Allergens:</span>
+				{#each STANDARD_ALLERGEN_OPTIONS as allergen (allergen.value)}
+					{@const active = newAllergens.includes(allergen.value)}
+					{#if active}
+						<input type="hidden" name="allergens" value={allergen.value} />
+					{/if}
+					<button
+						type="button"
+						onclick={() => (newAllergens = toggle(newAllergens, allergen.value))}
+						class="fe-pill cursor-pointer border px-2.5 py-0.5 font-semibold"
+						style={active
+							? 'background-color: var(--fe-allergy-bg); color: var(--fe-allergy-fg); border-color: var(--fe-allergy-border);'
+							: 'background-color: var(--fe-bg); color: var(--fe-ink-muted); border-color: var(--fe-border);'}
+					>
+						{allergen.label}
+					</button>
+				{/each}
+			</div>
+		</form>
+
+		<!-- SEARCH, FILTER & TABLE -->
+		<div class="mt-8 flex flex-wrap items-center justify-between gap-3">
+			<div class="flex flex-wrap items-center gap-2.5">
+				<div class="relative w-64">
+					<Search
+						class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+						style="color: var(--fe-ink-muted);"
+					/>
+					<input
+						type="search"
+						bind:value={searchQuery}
+						placeholder="Filter name, alias, allergen..."
+						class="w-full border py-2 pr-3 pl-9 text-sm outline-none"
+						style="background-color: var(--fe-surface); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+					/>
+				</div>
+
+				<select
+					bind:value={groupFilter}
+					aria-label="Filter by food group"
+					class="border px-3 py-2 text-xs font-medium"
+					style="background-color: var(--fe-surface); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+				>
+					<option value="">All food groups</option>
+					{#each FOOD_GROUPS as fg (fg)}
+						<option value={fg}>{FOOD_GROUP_LABELS[fg]}</option>
+					{/each}
+				</select>
+
+				<select
+					bind:value={sortBy}
+					aria-label="Sort ingredients"
+					class="border px-3 py-2 text-xs font-medium"
+					style="background-color: var(--fe-surface); border-color: var(--fe-border); color: var(--fe-ink); border-radius: var(--fe-radius-btn);"
+				>
+					<option value="az">Name A–Z</option>
+					<option value="za">Name Z–A</option>
+					<option value="group">Food group</option>
+				</select>
+			</div>
+
+			<span class="fe-mono text-xs" style="color: var(--fe-ink-muted);">
+				{filtered.length} of {data.ingredients.length} ingredients
+			</span>
 		</div>
-	</div>
-{/if}
+
+		<div class="fe-surface mt-4 divide-y" style="border-color: var(--fe-border);">
+			{#each filtered as ing (ing.id)}
+				<div class="p-4" style="border-color: var(--fe-border);">
+					{#if editingId === ing.id}
+						<form
+							method="POST"
+							action="?/update"
+							use:enhance={() => {
+								return async ({ update }) => {
+									editingId = null;
+									await update();
+								};
+							}}
+							class="space-y-3"
+						>
+							<input type="hidden" name="id" value={ing.id} />
+							<div class="grid gap-3 sm:grid-cols-12">
+								<input
+									name="name"
+									type="text"
+									required
+									value={ing.name}
+									class="border px-3 py-1.5 text-sm sm:col-span-4"
+									style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+								/>
+								<select
+									name="foodGroup"
+									value={editFoodGroup}
+									onchange={(e) => {
+										const fg = e.currentTarget.value as FoodGroup;
+										editFoodGroup = fg;
+										editAllergens = mergeDefaultAllergens(fg, editAllergens);
+									}}
+									class="border px-3 py-1.5 text-sm sm:col-span-3"
+									style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+								>
+									{#each FOOD_GROUPS as fg (fg)}
+										<option value={fg}>{FOOD_GROUP_LABELS[fg]}</option>
+									{/each}
+								</select>
+								<select
+									name="aisleCategory"
+									class="border px-3 py-1.5 text-sm sm:col-span-3"
+									style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+								>
+									{#each AISLE_ORDER as aisle (aisle)}
+										<option value={aisle} selected={ing.aisleCategory === aisle}>
+											{AISLE_LABELS[aisle]}
+										</option>
+									{/each}
+								</select>
+								<div class="flex gap-2 sm:col-span-2">
+									<button
+										type="submit"
+										class="fe-btn-primary flex-1 cursor-pointer px-3 py-1.5 text-xs font-semibold"
+									>
+										Save
+									</button>
+									<button
+										type="button"
+										onclick={() => (editingId = null)}
+										class="fe-btn-secondary cursor-pointer px-2.5 py-1.5 text-xs font-semibold"
+									>
+										Cancel
+									</button>
+								</div>
+							</div>
+
+							<div class="grid gap-3 sm:grid-cols-12">
+								{#if isPlantFoodGroup(editFoodGroup)}
+									<select
+										name="plantColour"
+										class="border px-3 py-1.5 text-xs sm:col-span-3"
+										style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+									>
+										<option value="">No colour</option>
+										{#each PLANT_COLOURS as colour (colour)}
+											<option value={colour} selected={ing.plantColour === colour}>
+												{PLANT_COLOUR_LABELS[colour]}
+											</option>
+										{/each}
+									</select>
+								{/if}
+								<input
+									name="aliases"
+									type="text"
+									value={(ing.aliasesJson ?? []).join(', ')}
+									placeholder="Aliases (comma-separated)"
+									class="border px-3 py-1.5 text-xs sm:col-span-5"
+									style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+								/>
+								<input
+									name="description"
+									type="text"
+									value={ing.description ?? ''}
+									placeholder="Description"
+									class="border px-3 py-1.5 text-xs sm:col-span-4"
+									style="background-color: var(--fe-bg); border-color: var(--fe-border); border-radius: var(--fe-radius-btn);"
+								/>
+							</div>
+
+							<div class="flex flex-wrap items-center gap-1.5 text-xs">
+								{#each STANDARD_ALLERGEN_OPTIONS as allergen (allergen.value)}
+									{@const active = editAllergens.includes(allergen.value)}
+									{#if active}
+										<input type="hidden" name="allergens" value={allergen.value} />
+									{/if}
+									<button
+										type="button"
+										onclick={() => (editAllergens = toggle(editAllergens, allergen.value))}
+										class="fe-pill cursor-pointer border px-2 py-0.5 font-semibold"
+										style={active
+											? 'background-color: var(--fe-allergy-bg); color: var(--fe-allergy-fg); border-color: var(--fe-allergy-border);'
+											: 'background-color: var(--fe-bg); color: var(--fe-ink-muted); border-color: var(--fe-border);'}
+									>
+										{allergen.label}
+									</button>
+								{/each}
+							</div>
+						</form>
+					{:else}
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<div>
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-semibold">{ing.name}</span>
+									<span
+										class="fe-pill border px-2 py-0.5 text-[11px] font-medium"
+										style="background-color: var(--fe-bg); border-color: var(--fe-border); color: var(--fe-ink-muted);"
+									>
+										{FOOD_GROUP_LABELS[ing.foodGroup]}
+									</span>
+									{#if ing.plantColour}
+										<span
+											class="fe-pill border px-2 py-0.5 text-[11px] font-medium"
+											style="background-color: var(--fe-safe-bg); border-color: var(--fe-safe-border); color: var(--fe-safe-fg);"
+										>
+											{PLANT_COLOUR_LABELS[ing.plantColour]}
+										</span>
+									{/if}
+									{#each ing.allergensJson ?? [] as allergen (allergen)}
+										<span
+											class="fe-pill border px-2 py-0.5 text-[11px] font-semibold"
+											style="background-color: var(--fe-allergy-bg); color: var(--fe-allergy-fg); border-color: var(--fe-allergy-border);"
+										>
+											{formatAllergenLabel(allergen)}
+										</span>
+									{/each}
+								</div>
+								<p class="fe-mono mt-0.5 text-[11px]" style="color: var(--fe-ink-muted);">
+									aisle: {AISLE_LABELS[ing.aisleCategory]}
+									{#if (ing.aliasesJson ?? []).length > 0}
+										&middot; aliases: {(ing.aliasesJson ?? []).join(', ')}
+									{/if}
+								</p>
+							</div>
+
+							<div class="flex items-center gap-2">
+								<button
+									type="button"
+									onclick={() => startEdit(ing)}
+									class="fe-btn-secondary inline-flex cursor-pointer items-center gap-1 px-2.5 py-1 text-xs font-semibold"
+								>
+									<Pencil class="h-3 w-3" />
+									Edit
+								</button>
+								<form method="POST" action="?/delete" use:enhance>
+									<input type="hidden" name="id" value={ing.id} />
+									<button
+										type="submit"
+										class="fe-btn-secondary cursor-pointer p-1.5"
+										aria-label="Delete {ing.name}"
+									>
+										<Trash2 class="h-3.5 w-3.5" />
+									</button>
+								</form>
+							</div>
+						</div>
+					{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
+</div>
